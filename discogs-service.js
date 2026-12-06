@@ -41,6 +41,22 @@ class DiscogsService {
     }
 
     /**
+     * Ask the server whether it can reach the internet
+     */
+    async isOnline() {
+        try {
+            const response = await fetch('/api/internet-status', {
+                signal: AbortSignal.timeout(5000)
+            });
+            if (!response.ok) return true; // unknown - let the search try
+            const { online } = await response.json();
+            return online !== false;
+        } catch (error) {
+            return true; // couldn't check - let the search decide
+        }
+    }
+
+    /**
      * Rate-limited API request
      */
     async makeRequest(url) {
@@ -89,7 +105,11 @@ class DiscogsService {
 
                 if (!response.ok) {
                     const errorData = await response.json().catch(() => ({}));
-                    throw new Error(`HTTP ${response.status}: ${errorData.error || response.statusText}`);
+                    const httpError = new Error(`HTTP ${response.status}: ${errorData.error || response.statusText}`);
+                    if (errorData.offline) {
+                        httpError.isOffline = true;
+                    }
+                    throw httpError;
                 }
 
                 const data = await response.json();
@@ -263,6 +283,10 @@ class DiscogsService {
                     return result;
                 }
             } catch (error) {
+                if (error.isOffline) {
+                    // No internet - don't bother trying the remaining strategies
+                    throw error;
+                }
                 console.error(`Discogs search failed for strategy "${strategy.label}":`, error);
             }
         }
@@ -282,6 +306,11 @@ class DiscogsService {
      * Get track info: just search, no collection check
      */
     async getTrackInfo(metadata) {
+        if (!(await this.isOnline())) {
+            console.log('Discogs: No internet gateway, skipping search');
+            return { found: false, offline: true };
+        }
+
         console.log('Discogs: Searching for', metadata);
         const searchResult = await this.search(metadata);
         console.log('Discogs: Search result', searchResult);

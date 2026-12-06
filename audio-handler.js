@@ -2249,6 +2249,19 @@ class AudioHandler {
         }
     }
 
+    // Show "no internet" message in place of Discogs results
+    showDiscogsOffline(container) {
+        container.innerHTML = `
+            <div class="discogs-offline" style="font-size: 12px; color: rgba(255, 255, 255, 0.4); display: flex; align-items: center;">
+                <svg viewBox="0 0 24 24" width="14" height="14" style="vertical-align: middle; margin-right: 4px;">
+                    <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+                    <line x1="7" y1="12" x2="17" y2="12" stroke="currentColor" stroke-width="2"/>
+                </svg>
+                No internet gateway
+            </div>
+        `;
+    }
+
     // Update Discogs information for current track
     async updateDiscogsInfo(metadata) {
         const discogsContainer = document.getElementById('discogs-info');
@@ -2265,6 +2278,11 @@ class AudioHandler {
 
         try {
             const info = await this.discogsService.getTrackInfo(metadata);
+
+            if (info.offline) {
+                this.showDiscogsOffline(discogsContainer);
+                return;
+            }
 
             if (!info.found) {
                 // No results - show search link
@@ -2321,16 +2339,8 @@ class AudioHandler {
             console.error('Discogs lookup failed:', error);
 
             // Check if it's a network error (offline)
-            if (error.isNetworkError || error.name === 'TypeError' || error.message.includes('Failed to fetch')) {
-                discogsContainer.innerHTML = `
-                    <div class="discogs-offline" style="font-size: 12px; color: rgba(255, 255, 255, 0.4); display: flex; align-items: center;">
-                        <svg viewBox="0 0 24 24" width="14" height="14" style="vertical-align: middle; margin-right: 4px;">
-                            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
-                            <line x1="7" y1="12" x2="17" y2="12" stroke="currentColor" stroke-width="2"/>
-                        </svg>
-                        Discogs offline
-                    </div>
-                `;
+            if (error.isOffline || error.isNetworkError || error.name === 'TypeError' || error.message.includes('Failed to fetch')) {
+                this.showDiscogsOffline(discogsContainer);
             } else {
                 // Other error - show fallback search link
                 const searchUrl = this.discogsService.getSearchUrl(metadata);
