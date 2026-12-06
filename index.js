@@ -606,6 +606,35 @@ app.get('/api/discogs-config', function(req, res) {
     });
 });
 
+// Internet connectivity check (cached briefly so we don't probe on every track)
+const INTERNET_CHECK_TTL_MS = 30000;
+let internetStatusCache = { online: null, checkedAt: 0 };
+let internetCheckInFlight = null;
+
+async function checkInternet() {
+    if (Date.now() - internetStatusCache.checkedAt < INTERNET_CHECK_TTL_MS) {
+        return internetStatusCache.online;
+    }
+    if (!internetCheckInFlight) {
+        internetCheckInFlight = fetch('https://api.discogs.com/', {
+            method: 'HEAD',
+            signal: AbortSignal.timeout(3000)
+        })
+            .then(() => true)
+            .catch(() => false)
+            .then(online => {
+                internetStatusCache = { online, checkedAt: Date.now() };
+                internetCheckInFlight = null;
+                return online;
+            });
+    }
+    return internetCheckInFlight;
+}
+
+app.get('/api/internet-status', async (req, res) => {
+    res.json({ online: await checkInternet() });
+});
+
 // Discogs API proxy endpoint
 app.get('/api/discogs-proxy', async (req, res) => {
     try {
@@ -628,7 +657,7 @@ app.get('/api/discogs-proxy', async (req, res) => {
             headers['Authorization'] = `Discogs token=${process.env.DISCOGS_API_TOKEN}`;
         }
 
-        const response = await fetch(url, { headers });
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
         const data = await response.json();
 
         if (!response.ok) {
@@ -637,6 +666,11 @@ app.get('/api/discogs-proxy', async (req, res) => {
 
         res.json(data);
     } catch (error) {
+        // Network-level failure (no route / DNS / timeout): report as offline
+        if (error.name === 'TypeError' || error.name === 'TimeoutError') {
+            internetStatusCache = { online: false, checkedAt: Date.now() };
+            return res.status(503).json({ error: 'No internet gateway', offline: true });
+        }
         console.error('Discogs proxy error:', error);
         res.status(500).json({ error: error.message });
     }
