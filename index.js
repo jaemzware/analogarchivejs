@@ -24,6 +24,48 @@ const options = useHttps
 const directoryPathMusic = process.env.MUSIC_DIRECTORY || "./music";
 const showSettings = process.env.SHOW_SETTINGS !== 'false';
 
+// B2 folders to expose, e.g. B2_FOLDERS=live. Folders left out disappear from the menus
+// and their routes return 404. Unset exposes all of them; empty exposes none.
+const ALL_B2_FOLDERS = ['analog', 'live', 'digital'];
+const enabledB2Folders = process.env.B2_FOLDERS === undefined
+    ? ALL_B2_FOLDERS
+    : ALL_B2_FOLDERS.filter(folder =>
+        process.env.B2_FOLDERS.split(',').map(name => name.trim().toLowerCase()).includes(folder));
+
+const getFolderDisplayName = folder => folder.charAt(0).toUpperCase() + folder.slice(1);
+
+// Source selector dropdown entries for the enabled B2 folders
+function renderB2SourceOptions(activeFolder) {
+    return enabledB2Folders.map(folder => `
+                <a href="/${folder}" class="source-selector-option${folder === activeFolder ? ' active' : ''}">
+                    <span class="source-option-icon">&#x2601;</span>
+                    <span class="source-option-text">
+                        <span class="source-option-name">${getFolderDisplayName(folder)}</span>
+                        <span class="source-option-location">Cloud Storage</span>
+                    </span>
+                    <span class="source-option-status online">&#x25CF;</span>
+                </a>`).join('');
+}
+
+// True if a requested path contains a ".." segment, which could climb out of its B2 folder
+function hasParentSegment(path = '') {
+    try {
+        return decodeURIComponent(path).split('/').includes('..');
+    } catch {
+        // Not valid percent-encoding (e.g. a literal "%" in a file name), so check it as-is
+        return path.split('/').includes('..');
+    }
+}
+
+// Applies to every route with a :folder parameter (proxy, metadata, search, rescan)
+app.param('folder', (req, res, next, folder) => {
+    const requestedPath = req.params.filename ?? req.query.path;
+    if (!enabledB2Folders.includes(folder) || hasParentSegment(requestedPath?.toString())) {
+        return res.status(404).json({ success: false, error: 'Unknown folder' });
+    }
+    next();
+});
+
 // Cache for media files - always scans fresh on startup
 let musicFilesCache = null;
 let imageFilesCache = null;
@@ -417,10 +459,7 @@ function generateOfflinePage(folderName) {
         <a href="/" class="back-button">View Local Music</a>
         
         <div class="nav-links">
-            <a href="/">Local Music</a> |
-            <a href="/analog">Analog (Offline)</a> |
-            <a href="/live">Live (Offline)</a> |
-            <a href="/digital">Digital (Offline)</a>
+            ${['<a href="/">Local Music</a>', ...enabledB2Folders.map(folder => `<a href="/${folder}">${getFolderDisplayName(folder)} (Offline)</a>`)].join(' | ')}
         </div>
     </div>
 </body>
@@ -512,7 +551,7 @@ app.get('/thumb/:source/:path(*)', async (req, res) => {
         if (source === 'local') {
             // Handle local images
             thumbPath = await getThumbnail(relativePath);
-        } else if (['analog', 'live', 'digital'].includes(source)) {
+        } else if (enabledB2Folders.includes(source) && !hasParentSegment(relativePath)) {
             // Handle B2 images
             thumbPath = await getB2Thumbnail(source, relativePath);
         } else {
@@ -1421,15 +1460,6 @@ app.get('/rescan-b2/:folder', async (req, res) => {
     try {
         const folderName = req.params.folder;
 
-        // Validate folder name
-        if (folderName !== 'analog' && folderName !== 'live' && folderName !== 'digital') {
-            return res.status(400).json({
-                success: false,
-                error: 'Invalid folder',
-                message: 'Folder must be "analog", "live", or "digital"'
-            });
-        }
-
         console.log(`Manual B2 rescan triggered for folder: ${folderName}`);
 
         // Clear the cache for this folder
@@ -1488,15 +1518,6 @@ app.get('/api/all-files', async (req, res) => {
 app.get('/api/all-b2-files/:folder', async (req, res) => {
     try {
         const folderName = req.params.folder;
-
-        // Validate folder name (only allow 'analog', 'live', or 'digital')
-        if (folderName !== 'analog' && folderName !== 'live' && folderName !== 'digital') {
-            res.status(400).json({
-                success: false,
-                error: 'Invalid folder name. Must be "analog", "live", or "digital".'
-            });
-            return;
-        }
 
         // Check if B2 credentials are configured
         if (!process.env.B2_APPLICATION_KEY_ID || !process.env.B2_APPLICATION_KEY || !process.env.B2_BUCKET_NAME ||
@@ -1941,31 +1962,7 @@ app.get('/', async (req,res) =>{
                         <span class="source-option-location">On Device</span>
                     </span>
                     <span class="source-option-status local">&#x25CF;</span>
-                </a>
-                <a href="/analog" class="source-selector-option">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Analog</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
-                <a href="/live" class="source-selector-option">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Live</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
-                <a href="/digital" class="source-selector-option">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Digital</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
+                </a>${renderB2SourceOptions()}
             </div>
         </div>
     </div>
@@ -2588,17 +2585,11 @@ app.get('/', async (req,res) =>{
     }
 });
 
-app.get('/analog', async (req, res) => {
-    await handleB2FolderEndpoint('analog', req, res);
-});
-
-app.get('/live', async (req, res) => {
-    await handleB2FolderEndpoint('live', req, res);
-});
-
-app.get('/digital', async (req, res) => {
-    await handleB2FolderEndpoint('digital', req, res);
-});
+for (const folder of enabledB2Folders) {
+    app.get(`/${folder}`, async (req, res) => {
+        await handleB2FolderEndpoint(folder, req, res);
+    });
+}
 
 app.get('/settings', async (req, res) => {
     if (!showSettings) {
@@ -2931,31 +2922,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
                         <span class="source-option-location">On Device</span>
                     </span>
                     <span class="source-option-status local">&#x25CF;</span>
-                </a>
-                <a href="/analog" class="source-selector-option${folderName === 'analog' ? ' active' : ''}">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Analog</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
-                <a href="/live" class="source-selector-option${folderName === 'live' ? ' active' : ''}">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Live</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
-                <a href="/digital" class="source-selector-option${folderName === 'digital' ? ' active' : ''}">
-                    <span class="source-option-icon">&#x2601;</span>
-                    <span class="source-option-text">
-                        <span class="source-option-name">Digital</span>
-                        <span class="source-option-location">Cloud Storage</span>
-                    </span>
-                    <span class="source-option-status online">&#x25CF;</span>
-                </a>
+                </a>${renderB2SourceOptions(folderName)}
             </div>
         </div>
     </div>
@@ -3576,9 +3543,7 @@ async function scanMusicFiles() {
 const server = useHttps ? createHttpsServer(options, app) : createHttpServer(app);
 server.listen(port, async () => {
     console.log(`Server listening on port ${port} (${useHttps ? 'https' : 'http'})`);
-    console.log(`Server listening at /analog`);
-    console.log(`Server listening at /live`);
-    console.log(`Server listening at /digital`);
+    enabledB2Folders.forEach(folder => console.log(`Server listening at /${folder}`));
 
     // Scan music directory on startup
     scanMusicFiles();
