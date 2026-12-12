@@ -300,6 +300,8 @@ Create a plist file at `~/Library/LaunchAgents/com.jaemzware.analogarchivejs.pli
 | `/live` | Live recordings collection | Backblaze B2 `live` folder |
 | `/digital` | Digital music collection | Backblaze B2 `digital` folder |
 
+To hide cloud folders, list only the ones you want in `.env` and restart the server, e.g. `B2_FOLDERS=live`. Folders left out are removed from the menus and their URLs return 404. If `B2_FOLDERS` is not set, all three are available.
+
 ## ☁️ Backblaze B2 Setup (Optional)
 
 For cloud storage support:
