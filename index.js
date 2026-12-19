@@ -24,23 +24,50 @@ const options = useHttps
 const directoryPathMusic = process.env.MUSIC_DIRECTORY || "./music";
 const showSettings = process.env.SHOW_SETTINGS !== 'false';
 
-// B2 folders to expose, e.g. B2_FOLDERS=live. Folders left out disappear from the menus
-// and their routes return 404. Unset exposes all of them; empty exposes none.
-const ALL_B2_FOLDERS = ['analog', 'live', 'digital'];
-const enabledB2Folders = process.env.B2_FOLDERS === undefined
-    ? ALL_B2_FOLDERS
-    : ALL_B2_FOLDERS.filter(folder =>
-        process.env.B2_FOLDERS.split(',').map(name => name.trim().toLowerCase()).includes(folder));
+// Top-level B2 folders to expose, e.g. B2_FOLDERS=live,My Mixes. Each one is served at /<folder>.
+// Names are case-sensitive, like B2 paths. Unset uses the defaults; empty exposes none.
+const DEFAULT_B2_FOLDERS = 'analog,live,digital';
+const enabledB2Folders = [...new Set((process.env.B2_FOLDERS ?? DEFAULT_B2_FOLDERS)
+    .split(',').map(name => name.trim()).filter(Boolean))];
+
+// Names that can't be B2 folders: first path segments of the app's own routes, plus 'local'
+// and 'root', which mean the local library in thumbnail URLs and listener sources.
+// Add to this list when adding a top-level route.
+const RESERVED_FOLDER_NAMES = new Set(['api', 'audio-handler.js', 'b2metadata', 'b2proxy',
+    'discogs-service.js', 'favicon.ico', 'local', 'localmetadata', 'music', 'rescan', 'rescan-b2',
+    'root', 'settings', 'styles.css', 'thumb']);
+for (const folder of enabledB2Folders) {
+    let problem = null;
+    if (RESERVED_FOLDER_NAMES.has(folder.toLowerCase())) {
+        problem = 'that name is reserved by the app';
+    } else if (folder.includes('/') || folder === '.' || folder === '..') {
+        problem = 'only top-level folder names are supported';
+    }
+    if (problem) {
+        console.error(`Invalid folder "${folder}" in B2_FOLDERS: ${problem}.`);
+        process.exit(1);
+    }
+}
+
+const escapeHtml = text => text.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+// JSON that is safe to embed in an inline <script>
+const toScriptJson = value => JSON.stringify(value).replace(/</g, '\\u003c');
 
 const getFolderDisplayName = folder => folder.charAt(0).toUpperCase() + folder.slice(1);
+
+// Labels for where a listener is playing from, keyed by source
+const listenerSourceLabels = Object.fromEntries([
+    ['root', 'Local'],
+    ...enabledB2Folders.map(folder => [folder, getFolderDisplayName(folder)])
+]);
 
 // Source selector dropdown entries for the enabled B2 folders
 function renderB2SourceOptions(activeFolder) {
     return enabledB2Folders.map(folder => `
-                <a href="/${folder}" class="source-selector-option${folder === activeFolder ? ' active' : ''}">
+                <a href="/${encodeURIComponent(folder)}" class="source-selector-option${folder === activeFolder ? ' active' : ''}">
                     <span class="source-option-icon">&#x2601;</span>
                     <span class="source-option-text">
-                        <span class="source-option-name">${getFolderDisplayName(folder)}</span>
+                        <span class="source-option-name">${escapeHtml(getFolderDisplayName(folder))}</span>
                         <span class="source-option-location">Cloud Storage</span>
                     </span>
                     <span class="source-option-status online">&#x25CF;</span>
@@ -346,7 +373,7 @@ function generateOfflinePage(folderName) {
     return `<!DOCTYPE html>
 <html>
 <head>
-    <title>analogarchivejs - ${folderName.charAt(0).toUpperCase() + folderName.slice(1)} (Offline)</title>
+    <title>analogarchivejs - ${escapeHtml(getFolderDisplayName(folderName))} (Offline)</title>
     <link rel="stylesheet" href="styles.css">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
@@ -438,7 +465,7 @@ function generateOfflinePage(folderName) {
         <h1 class="offline-title">No Internet Gateway</h1>
         <p class="offline-message">
             You're connected to the local WiFi access point, but there's no internet connection available. 
-            Cloud storage locations (/${folderName}) require internet access.
+            Cloud storage locations (/${escapeHtml(folderName)}) require internet access.
         </p>
         
         <div class="offline-details">
@@ -452,14 +479,14 @@ function generateOfflinePage(folderName) {
 
         <p style="color: #cce5ff; font-size: 14px; margin-bottom: 20px;">
             <strong>Why this happens:</strong><br>
-            The /${folderName} endpoint streams from Backblaze B2 cloud storage, which requires an active internet connection. 
+            The /${escapeHtml(folderName)} endpoint streams from Backblaze B2 cloud storage, which requires an active internet connection. 
             When serving from a wireless access point without internet (like "in the woods"), only local storage is available.
         </p>
 
         <a href="/" class="back-button">View Local Music</a>
         
         <div class="nav-links">
-            ${['<a href="/">Local Music</a>', ...enabledB2Folders.map(folder => `<a href="/${folder}">${getFolderDisplayName(folder)} (Offline)</a>`)].join(' | ')}
+            ${['<a href="/">Local Music</a>', ...enabledB2Folders.map(folder => `<a href="/${encodeURIComponent(folder)}">${escapeHtml(getFolderDisplayName(folder))} (Offline)</a>`)].join(' | ')}
         </div>
     </div>
 </body>
@@ -543,7 +570,7 @@ app.get('/discogs-service.js', function(req, res) {
 // Thumbnail endpoint - generates and serves thumbnails for both local and B2 images
 app.get('/thumb/:source/:path(*)', async (req, res) => {
     try {
-        const source = req.params.source; // 'local', 'analog', 'live', or 'digital'
+        const source = req.params.source; // 'local' or a B2 folder name
         const relativePath = req.params.path;
 
         let thumbPath;
@@ -585,7 +612,7 @@ app.get('/api/cloud-status', async (req, res) => {
 const activeListeners = new Map();
 const LISTENER_TTL_MS = 45 * 1000;
 const MAX_LISTENERS = 500;
-const LISTENER_SOURCES = new Set(['root', 'analog', 'live', 'digital']);
+const LISTENER_SOURCES = new Set(['root', ...enabledB2Folders]);
 
 function pruneListeners() {
     const cutoff = Date.now() - LISTENER_TTL_MS;
@@ -953,6 +980,19 @@ app.get('/b2metadata/:folder/:filename(*)', async (req, res) => {
 });
 
 // Proxy endpoint to serve B2 files and avoid CORS issues
+// Limit how much of a video one Range request returns; players ask for the rest as they need it.
+// Given the whole file, Safari/DuckDuckGo read a large .mov from the start instead of jumping to
+// the index at its end, then give up after about 20 seconds and report it as unsupported.
+const MAX_VIDEO_RANGE_BYTES = 8 * 1024 * 1024;
+function capRange(range, fileSize) {
+    const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+    if (!match) return range;
+    const start = Number(match[1]);
+    if (start >= fileSize) return range; // let B2 answer 416
+    const requestedEnd = match[2] ? Number(match[2]) : fileSize - 1;
+    return `bytes=${start}-${Math.min(requestedEnd, fileSize - 1, start + MAX_VIDEO_RANGE_BYTES - 1)}`;
+}
+
 app.get('/b2proxy/:folder/:filename(*)', async (req, res) => {
     try {
         console.log('=== B2 Proxy Request Start ===');
@@ -1043,7 +1083,9 @@ app.get('/b2proxy/:folder/:filename(*)', async (req, res) => {
         const downloadUrl = new URL(`${b2.downloadUrl}/file/${bucketName}/${encodedFullPath}`);
         const upstreamHeaders = { Authorization: b2.authorizationToken };
         if (req.headers.range) {
-            upstreamHeaders.Range = req.headers.range;
+            upstreamHeaders.Range = contentType.startsWith('video/')
+                ? capRange(req.headers.range, fileSize)
+                : req.headers.range;
         }
 
         console.log('Starting B2 download stream...', req.headers.range ? `(Range: ${req.headers.range})` : '(full file)');
@@ -2131,8 +2173,7 @@ app.get('/', async (req,res) =>{
 
                 chunk += `
                 <div class="video-item" data-media-type="video" data-original-url="${videoUrl}">
-                    <video controls preload="none" poster="${videoPoster}" crossorigin="anonymous" onerror="handleMediaError(this)" data-lazy-video>
-                        <source data-src="${videoUrl}" type="${videoMimeType}">
+                    <video controls preload="none" poster="${videoPoster}" crossorigin="anonymous" onerror="handleMediaError(this)" data-lazy-src="${videoUrl}" data-mime-type="${videoMimeType}">
                         Your browser does not support the video tag.
                     </video>
                     <div class="video-filename">${fileInfo.fileName}</div>
@@ -2154,6 +2195,7 @@ app.get('/', async (req,res) =>{
         // Send footer
         res.write(`</div>
 <script src="/discogs-service.js"></script>
+<script>window.b2Folders = ${toScriptJson(enabledB2Folders)};</script>
 <script src="/audio-handler.js"></script>
 <script>
     // Source selector dropdown
@@ -2276,71 +2318,6 @@ app.get('/', async (req,res) =>{
         }
     }
 
-    // Safari probes <video preload="metadata"> eagerly for .mov/QuickTime sources,
-    // firing large Range requests for every video on the page at once and stalling
-    // the rest of the page. The B2 proxy also streams each video in full (no Range
-    // passthrough), so even "metadata" preload pulls the whole multi-hundred-MB file -
-    // a folder with several videos visible at once (all within IntersectionObserver
-    // range on load) was queuing many full-file downloads concurrently and saturating
-    // B2's API, which then started 503'ing. Cap it to a couple of videos loading at once.
-    function initLazyVideos() {
-        const videos = document.querySelectorAll('video[data-lazy-video]');
-        if (videos.length === 0) return;
-
-        const MAX_CONCURRENT_LOADS = 2;
-        let activeLoads = 0;
-        const pending = [];
-
-        function runNext() {
-            if (activeLoads >= MAX_CONCURRENT_LOADS || pending.length === 0) return;
-            const video = pending.shift();
-            activeLoads++;
-
-            const finish = () => {
-                video.removeEventListener('loadedmetadata', finish);
-                video.removeEventListener('error', finish);
-                activeLoads--;
-                runNext();
-            };
-            video.addEventListener('loadedmetadata', finish, { once: true });
-            video.addEventListener('error', finish, { once: true });
-
-            const source = video.querySelector('source[data-src]');
-            if (source) {
-                source.src = source.dataset.src;
-                video.preload = 'metadata';
-                video.load();
-            } else {
-                finish();
-            }
-        }
-
-        function enqueue(video) {
-            if (video.dataset.lazyLoaded) return;
-            video.dataset.lazyLoaded = 'true';
-            pending.push(video);
-            runNext();
-        }
-
-        if ('IntersectionObserver' in window) {
-            const observer = new IntersectionObserver((entries) => {
-                entries.forEach(entry => {
-                    if (entry.isIntersecting) {
-                        enqueue(entry.target);
-                        observer.unobserve(entry.target);
-                    }
-                });
-            }, { rootMargin: '0px' });
-
-            videos.forEach(video => observer.observe(video));
-        } else {
-            // No IntersectionObserver support: hydrate on demand when played
-            videos.forEach(video => {
-                video.addEventListener('play', () => enqueue(video), { once: true });
-            });
-        }
-    }
-
     function initLocalPage() {
         audioHandler.initializePage();
 
@@ -2363,9 +2340,6 @@ app.get('/', async (req,res) =>{
         // Show who's listening right now, refreshed periodically
         loadActiveListeners();
         setInterval(loadActiveListeners, 15000);
-
-        // Defer video metadata probing until videos are near the viewport
-        initLazyVideos();
     }
 
     // Initialize immediately - script is at end of HTML after all song rows
@@ -2434,7 +2408,7 @@ app.get('/', async (req,res) =>{
             const me = typeof audioHandler !== 'undefined' ? audioHandler.listenerId : '';
             const response = await fetch('/api/listeners?me=' + encodeURIComponent(me));
             const data = await response.json();
-            const sourceLabels = { root: 'Local', analog: 'Analog', live: 'Live', digital: 'Digital' };
+            const sourceLabels = ${toScriptJson(listenerSourceLabels)};
 
             container.innerHTML = '';
             const summary = document.createElement('div');
@@ -2479,7 +2453,7 @@ app.get('/', async (req,res) =>{
                     const slash = listener.path.lastIndexOf('/');
                     const folder = slash >= 0 ? listener.path.slice(0, slash) : '';
                     const fileName = listener.path.slice(slash + 1);
-                    const sourceBase = listener.source === 'root' ? '/' : '/' + listener.source;
+                    const sourceBase = listener.source === 'root' ? '/' : '/' + encodeURIComponent(listener.source);
 
                     const folderLink = document.createElement('a');
                     folderLink.href = folder ? sourceBase + '?dir=' + encodeURIComponent(folder) : sourceBase;
@@ -2512,7 +2486,7 @@ app.get('/', async (req,res) =>{
             try {
                 let url;
                 if (source === 'b2' && folder) {
-                    url = '/api/b2-song-metadata/' + folder + '?path=' + encodeURIComponent(path);
+                    url = '/api/b2-song-metadata/' + encodeURIComponent(folder) + '?path=' + encodeURIComponent(path);
                 } else {
                     url = '/api/song-metadata?path=' + encodeURIComponent(path);
                 }
@@ -2585,11 +2559,14 @@ app.get('/', async (req,res) =>{
     }
 });
 
-for (const folder of enabledB2Folders) {
-    app.get(`/${folder}`, async (req, res) => {
-        await handleB2FolderEndpoint(folder, req, res);
-    });
-}
+// A B2 folder page. Prefers an exact match, since B2 folders can differ only by case.
+app.get('/:b2Folder', async (req, res, next) => {
+    const requested = req.params.b2Folder;
+    const folder = enabledB2Folders.find(name => name === requested)
+        ?? enabledB2Folders.find(name => name.toLowerCase() === requested.toLowerCase());
+    if (!folder) return next();
+    await handleB2FolderEndpoint(folder, req, res);
+});
 
 app.get('/settings', async (req, res) => {
     if (!showSettings) {
@@ -2876,9 +2853,10 @@ async function handleB2FolderEndpoint(folderName, req, res) {
         }
 
         // Build breadcrumb navigation
-        const folderDisplayName = folderName.charAt(0).toUpperCase() + folderName.slice(1);
+        const folderDisplayName = escapeHtml(getFolderDisplayName(folderName));
+        const encodedFolder = encodeURIComponent(folderName);
         let breadcrumbHtml = currentDir
-            ? `<a href="/${folderName}" class="breadcrumb-link">${folderDisplayName}</a>`
+            ? `<a href="/${encodedFolder}" class="breadcrumb-link">${folderDisplayName}</a>`
             : `<span class="breadcrumb-current">${folderDisplayName}</span>`;
 
         if (currentDir) {
@@ -2890,7 +2868,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
                 if (isLast) {
                     breadcrumbHtml += ` / <span class="breadcrumb-current">${pathParts[i]}</span>`;
                 } else {
-                    breadcrumbHtml += ` / <a href="/${folderName}?dir=${encodeURIComponent(accumulatedPath)}" class="breadcrumb-link">${pathParts[i]}</a>`;
+                    breadcrumbHtml += ` / <a href="/${encodedFolder}?dir=${encodeURIComponent(accumulatedPath)}" class="breadcrumb-link">${pathParts[i]}</a>`;
                 }
             }
         }
@@ -2901,7 +2879,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
 <html>
 <head>
     <meta charset="utf-8">
-    <title>analogarchivejs - ${folderName.charAt(0).toUpperCase() + folderName.slice(1)}</title>
+    <title>analogarchivejs - ${escapeHtml(getFolderDisplayName(folderName))}</title>
     <link rel="stylesheet" href="styles.css">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
@@ -2911,7 +2889,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
         <div class="source-selector" id="sourceSelector">
             <button class="source-selector-button" id="sourceSelectorButton">
                 <span class="source-selector-icon">&#x2601;</span>
-                <span class="source-selector-text">${folderName.charAt(0).toUpperCase() + folderName.slice(1)}</span>
+                <span class="source-selector-text">${folderDisplayName}</span>
                 <span class="source-selector-arrow">&#x25BC;</span>
             </button>
             <div class="source-selector-dropdown">
@@ -2945,15 +2923,15 @@ async function handleB2FolderEndpoint(folderName, req, res) {
             if (recentSongs.length > 0) {
                 const formatDate = (date) => date.toLocaleDateString();
 
-                res.write(`<div class="recent-songs-section" data-source="b2" data-folder="${folderName}">`);
+                res.write(`<div class="recent-songs-section" data-source="b2" data-folder="${escapeHtml(folderName)}">`);
                 res.write('<h2 class="recent-songs-header">Recently Added <button onclick="loadRecentSongsMetadata()" style="margin-left: 10px; padding: 2px 8px; font-size: 11px; cursor: pointer; background: #333; color: #0f0; border: 1px solid #0f0; border-radius: 4px;" title="Refresh ID3 metadata">&#x21bb; ID3</button></h2>');
                 res.write('<div class="active-listeners" id="activeListeners"></div>');
                 res.write('<div class="recent-songs-list">');
 
                 for (const song of recentSongs) {
                     const encodedPath = song.relativePath.split('/').map(part => encodeURIComponent(part)).join('/');
-                    const proxyUrl = `/b2proxy/${folderName}/${encodedPath}`;
-                    const metadataUrl = `/b2metadata/${folderName}/${encodedPath}`;
+                    const proxyUrl = `/b2proxy/${encodedFolder}/${encodedPath}`;
+                    const metadataUrl = `/b2metadata/${encodedFolder}/${encodedPath}`;
 
                     res.write(`
                     <div class="recent-song-item" data-path="${song.relativePath}" data-loading="true">
@@ -2989,7 +2967,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
             const sortedSubdirs = Array.from(currentDirData.subdirs).sort();
             for (const subdir of sortedSubdirs) {
                 const subdirPath = currentDir ? `${currentDir}/${subdir}` : subdir;
-                const folderUrl = `/${folderName}?dir=${encodeURIComponent(subdirPath)}`;
+                const folderUrl = `/${encodedFolder}?dir=${encodeURIComponent(subdirPath)}`;
                 res.write(`
                 <div class="folder-row">
                     <a href="${folderUrl}" class="folder-link">${subdir}</a>
@@ -3009,8 +2987,8 @@ async function handleB2FolderEndpoint(folderName, req, res) {
                 res.write('<div class="media-section audio-section"><h2 class="section-header">Songs <button id="refreshSongMeta" onclick="loadB2SongMetadata()" style="margin-left: 10px; padding: 2px 8px; font-size: 11px; cursor: pointer; background: #333; color: #0f0; border: 1px solid #0f0; border-radius: 4px;" title="Refresh ID3 metadata">&#x21bb; ID3</button></h2>');
                 for (const file of audioFiles) {
                     const encodedPath = file.relativePath.split('/').map(part => encodeURIComponent(part)).join('/');
-                    const proxyUrl = `/b2proxy/${folderName}/${encodedPath}`;
-                    const metadataUrl = `/b2metadata/${folderName}/${encodedPath}`;
+                    const proxyUrl = `/b2proxy/${encodedFolder}/${encodedPath}`;
+                    const metadataUrl = `/b2metadata/${encodedFolder}/${encodedPath}`;
 
                     res.write(`
                     <div class="song-row b2-song-row" data-path="${file.relativePath}">
@@ -3036,8 +3014,8 @@ async function handleB2FolderEndpoint(folderName, req, res) {
                 res.write('<div class="media-section image-section"><h2 class="section-header">Images</h2><div class="image-gallery">');
                 for (const file of imageFiles) {
                     const encodedPath = file.relativePath.split('/').map(part => encodeURIComponent(part)).join('/');
-                    const proxyUrl = `/b2proxy/${folderName}/${encodedPath}`;
-                    const thumbUrl = `/thumb/${folderName}/${encodedPath}`;
+                    const proxyUrl = `/b2proxy/${encodedFolder}/${encodedPath}`;
+                    const thumbUrl = `/thumb/${encodedFolder}/${encodedPath}`;
 
                     res.write(`
                     <div class="image-item" data-media-type="image" data-original-url="${proxyUrl}">
@@ -3057,7 +3035,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
 
                 for (const file of videoFiles) {
                     const encodedPath = file.relativePath.split('/').map(part => encodeURIComponent(part)).join('/');
-                    const proxyUrl = `/b2proxy/${folderName}/${encodedPath}`;
+                    const proxyUrl = `/b2proxy/${encodedFolder}/${encodedPath}`;
 
                     // Determine proper video MIME type
                     const videoExt = file.fileName.split('.').pop().toLowerCase();
@@ -3070,8 +3048,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
 
                     res.write(`
                     <div class="video-item" data-media-type="video" data-original-url="${proxyUrl}">
-                        <video controls preload="none" poster="${videoPoster}" crossorigin="anonymous" onerror="handleMediaError(this)" data-lazy-video>
-                            <source data-src="${proxyUrl}" type="${videoMimeType}">
+                        <video controls preload="none" poster="${videoPoster}" crossorigin="anonymous" onerror="handleMediaError(this)" data-lazy-src="${proxyUrl}" data-mime-type="${videoMimeType}">
                             Your browser does not support the video tag.
                         </video>
                         <div class="video-filename">${file.fileName}</div>
@@ -3083,6 +3060,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
 
         res.write(`</div>
 <script src="/discogs-service.js"></script>
+<script>window.b2Folders = ${toScriptJson(enabledB2Folders)};</script>
 <script src="/audio-handler.js"></script>
 <script>
     // Source selector dropdown
@@ -3198,71 +3176,6 @@ async function handleB2FolderEndpoint(folderName, req, res) {
     }
 
     // Initialize search functionality for B2 pages
-    // Safari probes <video preload="metadata"> eagerly for .mov/QuickTime sources,
-    // firing large Range requests for every video on the page at once and stalling
-    // the rest of the page. The B2 proxy also streams each video in full (no Range
-    // passthrough), so even "metadata" preload pulls the whole multi-hundred-MB file -
-    // a folder with several videos visible at once (all within IntersectionObserver
-    // range on load) was queuing many full-file downloads concurrently and saturating
-    // B2's API, which then started 503'ing. Cap it to a couple of videos loading at once.
-    function initLazyVideos() {
-        const videos = document.querySelectorAll('video[data-lazy-video]');
-        if (videos.length === 0) return;
-
-        const MAX_CONCURRENT_LOADS = 2;
-        let activeLoads = 0;
-        const pending = [];
-
-        function runNext() {
-            if (activeLoads >= MAX_CONCURRENT_LOADS || pending.length === 0) return;
-            const video = pending.shift();
-            activeLoads++;
-
-            const finish = () => {
-                video.removeEventListener('loadedmetadata', finish);
-                video.removeEventListener('error', finish);
-                activeLoads--;
-                runNext();
-            };
-            video.addEventListener('loadedmetadata', finish, { once: true });
-            video.addEventListener('error', finish, { once: true });
-
-            const source = video.querySelector('source[data-src]');
-            if (source) {
-                source.src = source.dataset.src;
-                video.preload = 'metadata';
-                video.load();
-            } else {
-                finish();
-            }
-        }
-
-        function enqueue(video) {
-            if (video.dataset.lazyLoaded) return;
-            video.dataset.lazyLoaded = 'true';
-            pending.push(video);
-            runNext();
-        }
-
-        if ('IntersectionObserver' in window) {
-            const observer = new IntersectionObserver((entries) => {
-                entries.forEach(entry => {
-                    if (entry.isIntersecting) {
-                        enqueue(entry.target);
-                        observer.unobserve(entry.target);
-                    }
-                });
-            }, { rootMargin: '0px' });
-
-            videos.forEach(video => observer.observe(video));
-        } else {
-            // No IntersectionObserver support: hydrate on demand when played
-            videos.forEach(video => {
-                video.addEventListener('play', () => enqueue(video), { once: true });
-            });
-        }
-    }
-
     function initB2Page() {
         audioHandler.initializePage();
 
@@ -3285,9 +3198,6 @@ async function handleB2FolderEndpoint(folderName, req, res) {
         // Show who's listening right now, refreshed periodically
         loadActiveListeners();
         setInterval(loadActiveListeners, 15000);
-
-        // Defer video metadata probing until videos are near the viewport
-        initLazyVideos();
     }
 
     // Load metadata for B2 songs in subdirectories
@@ -3356,7 +3266,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
             const me = typeof audioHandler !== 'undefined' ? audioHandler.listenerId : '';
             const response = await fetch('/api/listeners?me=' + encodeURIComponent(me));
             const data = await response.json();
-            const sourceLabels = { root: 'Local', analog: 'Analog', live: 'Live', digital: 'Digital' };
+            const sourceLabels = ${toScriptJson(listenerSourceLabels)};
 
             container.innerHTML = '';
             const summary = document.createElement('div');
@@ -3401,7 +3311,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
                     const slash = listener.path.lastIndexOf('/');
                     const folder = slash >= 0 ? listener.path.slice(0, slash) : '';
                     const fileName = listener.path.slice(slash + 1);
-                    const sourceBase = listener.source === 'root' ? '/' : '/' + listener.source;
+                    const sourceBase = listener.source === 'root' ? '/' : '/' + encodeURIComponent(listener.source);
 
                     const folderLink = document.createElement('a');
                     folderLink.href = folder ? sourceBase + '?dir=' + encodeURIComponent(folder) : sourceBase;
@@ -3434,7 +3344,7 @@ async function handleB2FolderEndpoint(folderName, req, res) {
             try {
                 let url;
                 if (source === 'b2' && folder) {
-                    url = '/api/b2-song-metadata/' + folder + '?path=' + encodeURIComponent(path);
+                    url = '/api/b2-song-metadata/' + encodeURIComponent(folder) + '?path=' + encodeURIComponent(path);
                 } else {
                     url = '/api/song-metadata?path=' + encodeURIComponent(path);
                 }
@@ -3543,7 +3453,7 @@ async function scanMusicFiles() {
 const server = useHttps ? createHttpsServer(options, app) : createHttpServer(app);
 server.listen(port, async () => {
     console.log(`Server listening on port ${port} (${useHttps ? 'https' : 'http'})`);
-    enabledB2Folders.forEach(folder => console.log(`Server listening at /${folder}`));
+    enabledB2Folders.forEach(folder => console.log(`Server listening at /${encodeURIComponent(folder)}`));
 
     // Scan music directory on startup
     scanMusicFiles();
