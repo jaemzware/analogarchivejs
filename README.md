@@ -300,7 +300,7 @@ Create a plist file at `~/Library/LaunchAgents/com.jaemzware.analogarchivejs.pli
 | `/live` | Live recordings collection | Backblaze B2 `live` folder |
 | `/digital` | Digital music collection | Backblaze B2 `digital` folder |
 
-To hide cloud folders, list only the ones you want in `.env` and restart the server, e.g. `B2_FOLDERS=live`. Folders left out are removed from the menus and their URLs return 404. If `B2_FOLDERS` is not set, all three are available.
+The cloud folders are configurable. Set `B2_FOLDERS` in `.env` to a comma-separated list of top-level folders in your bucket and restart the server, e.g. `B2_FOLDERS=live,My Mixes`. Each folder is served at `/<folder>` and appears in the menus; folders left out return 404. Names are case-sensitive and must match the bucket. Nested paths (`a/b`), names containing commas, and names the app uses itself (such as `music`, `settings` or `api`) are not supported. If `B2_FOLDERS` is not set, it defaults to `analog,live,digital`.
 
 ## ☁️ Backblaze B2 Setup (Optional)
 
@@ -387,7 +387,7 @@ analogarchive/
 
 - **Port**: Change `port` variable in `index.js`
 - **Styling**: Modify `styles.css` for custom appearance
-- **Buckets**: Add more endpoints by following the `/analog` and `/live` pattern
+- **Cloud storage**: Set `B2_BUCKET_NAME` and `B2_FOLDERS` in `.env` to use any bucket and top-level folders
 - **Audio Formats**: Supports MP3 and FLAC formats
 
 ## 🐛 Troubleshooting

@@ -37,7 +37,7 @@ class AudioHandler {
         this.setupFolderNavigation();
         this.setupDirectLinkCopy();
         this.restorePlayerState();
-        this.setupVideoPlaylist();
+        this.setupVideoHighlighting();
 
         // Tell the server this tab stopped listening when it goes away
         window.addEventListener('pagehide', () => this.sendListenerHeartbeat(false, true));
@@ -52,15 +52,12 @@ class AudioHandler {
         if (pathname === '/') {
             // Local music endpoint - load all local files
             this.loadAllFilesForSearch();
-        } else if (pathname === '/analog') {
-            // B2 analog endpoint - load all analog files
-            this.loadAllB2FilesForSearch('analog');
-        } else if (pathname === '/live') {
-            // B2 live endpoint - load all live files
-            this.loadAllB2FilesForSearch('live');
-        } else if (pathname === '/digital') {
-            // B2 digital endpoint - load all digital files
-            this.loadAllB2FilesForSearch('digital');
+        } else {
+            // B2 folder page - load all files in that folder
+            const b2Folder = this.getB2FolderFromPath(pathname);
+            if (b2Folder) {
+                this.loadAllB2FilesForSearch(b2Folder);
+            }
         }
 
         // DON'T preload metadata for B2 pages - only index filenames
@@ -162,7 +159,7 @@ class AudioHandler {
     async loadAllB2FilesForSearch(folderName) {
         try {
             console.log(`Loading B2 files for search from ${folderName}...`);
-            const response = await fetch(`/api/all-b2-files/${folderName}`);
+            const response = await fetch(`/api/all-b2-files/${encodeURIComponent(folderName)}`);
             const data = await response.json();
 
             console.log(`API response:`, data);
@@ -215,7 +212,7 @@ class AudioHandler {
                 searchText: searchData.combined.toLowerCase(),
                 data: searchData,
                 type: 'all-b2-file',
-                folderName: folderName  // Store the root folder (analog/live)
+                folderName: folderName  // Store the B2 folder
             });
         });
 
@@ -253,13 +250,10 @@ class AudioHandler {
                 return;
             }
 
-            // Only intercept navigation within the same endpoint (local, analog, live, or digital)
+            // Only intercept navigation within the same endpoint (local or a B2 folder)
             const isLocalNav = href.startsWith('/?') || href === '/';
-            const isAnalogNav = href.startsWith('/analog');
-            const isLiveNav = href.startsWith('/live');
-            const isDigitalNav = href.startsWith('/digital');
 
-            if (!isLocalNav && !isAnalogNav && !isLiveNav && !isDigitalNav) {
+            if (!isLocalNav && !this.getB2FolderFromPath(href)) {
                 return;
             }
 
@@ -342,7 +336,7 @@ class AudioHandler {
                     this.updatePlaylistToCurrentPage();
 
                     // Re-initialize video functionality for new content
-                    this.setupVideoPlaylist();
+                    this.setupVideoHighlighting();
                     this.generateVideoThumbnails();
 
                     // Restore scroll position for this URL, or scroll to top if new directory
@@ -422,7 +416,7 @@ class AudioHandler {
                         this.updatePlaylistToCurrentPage();
 
                         // Re-initialize video functionality for new content
-                        this.setupVideoPlaylist();
+                        this.setupVideoHighlighting();
                         this.generateVideoThumbnails();
 
                         // Restore scroll position when using browser back/forward
@@ -502,33 +496,30 @@ class AudioHandler {
         }
     }
 
-    // Get the current endpoint (root, analog, live, or digital)
-    getCurrentEndpoint() {
-        const path = window.location.pathname;
-        if (path === '/' || path.startsWith('/?')) {
-            return 'root';
-        } else if (path.includes('/analog')) {
-            return 'analog';
-        } else if (path.includes('/live')) {
-            return 'live';
-        } else if (path.includes('/digital')) {
-            return 'digital';
+    // Get the B2 folder a path or href points at (e.g. /live?dir=x -> live), or null if none.
+    // The server puts the list of folders in window.b2Folders.
+    getB2FolderFromPath(path) {
+        const segment = path.split(/[?#]/)[0].split('/')[1] || '';
+        let name;
+        try {
+            name = decodeURIComponent(segment);
+        } catch {
+            return null;
         }
-        return 'root';
+        const folders = window.b2Folders || [];
+        return folders.find(folder => folder === name)
+            ?? folders.find(folder => folder.toLowerCase() === name.toLowerCase())
+            ?? null;
+    }
+
+    // Get the current endpoint ('root' or a B2 folder name)
+    getCurrentEndpoint() {
+        return this.getEndpointFromHref(window.location.pathname);
     }
 
     // Get the endpoint from a href
     getEndpointFromHref(href) {
-        if (href.startsWith('/analog')) {
-            return 'analog';
-        } else if (href.startsWith('/live')) {
-            return 'live';
-        } else if (href.startsWith('/digital')) {
-            return 'digital';
-        } else if (href === '/' || href.startsWith('/?')) {
-            return 'root';
-        }
-        return 'root';
+        return this.getB2FolderFromPath(href) || 'root';
     }
 
     // Update playlist to match current page without changing playback
@@ -933,10 +924,7 @@ class AudioHandler {
         // Determine if we're on a page that supports rescanning
         const pathname = window.location.pathname;
         const isLocalPage = pathname === '/';
-        const isAnalogPage = pathname === '/analog';
-        const isLivePage = pathname === '/live';
-        const isDigitalPage = pathname === '/digital';
-        const showRescanButton = isLocalPage || isAnalogPage || isLivePage || isDigitalPage;
+        const showRescanButton = isLocalPage || this.getB2FolderFromPath(pathname) !== null;
         const rescanButton = showRescanButton ? '<button class="rescan-button" id="rescanButton">&#128257; Rescan</button>' : '';
 
         const searchHTML = `
@@ -1003,16 +991,8 @@ class AudioHandler {
             button.textContent = '\u23F3 Scanning...';
 
             // Determine which endpoint to call based on current page
-            const pathname = window.location.pathname;
-            let rescanUrl = '/rescan'; // default for local files
-
-            if (pathname === '/analog') {
-                rescanUrl = '/rescan-b2/analog';
-            } else if (pathname === '/live') {
-                rescanUrl = '/rescan-b2/live';
-            } else if (pathname === '/digital') {
-                rescanUrl = '/rescan-b2/digital';
-            }
+            const b2Folder = this.getB2FolderFromPath(window.location.pathname);
+            const rescanUrl = b2Folder ? `/rescan-b2/${encodeURIComponent(b2Folder)}` : '/rescan';
 
             const response = await fetch(rescanUrl);
             const result = await response.json();
@@ -1282,9 +1262,7 @@ class AudioHandler {
         resultsContainer.style.cssText = 'margin-top: 20px;';
 
         // Determine if we're on a B2 endpoint
-        const pathname = window.location.pathname;
-        const isB2Endpoint = pathname === '/analog' || pathname === '/live' || pathname === '/digital';
-        const b2FolderName = pathname === '/analog' ? 'analog' : (pathname === '/live' ? 'live' : (pathname === '/digital' ? 'digital' : null));
+        const b2FolderName = this.getB2FolderFromPath(window.location.pathname);
 
         filesByFolder.forEach((files, folder) => {
             // Add folder header
@@ -1316,11 +1294,11 @@ class AudioHandler {
                 link.dataset.relativePath = fileInfo.relativePath;
 
                 // Set appropriate data attributes based on endpoint type
-                if (isB2Endpoint && b2FolderName) {
+                if (b2FolderName) {
                     // B2 file - set proxy URLs and b2 audio type
                     link.dataset.audioType = 'b2';
-                    const proxyUrl = `/b2proxy/${b2FolderName}/${encodeURIComponent(fileInfo.relativePath)}`;
-                    const metadataUrl = `/b2metadata/${b2FolderName}/${encodeURIComponent(fileInfo.relativePath)}`;
+                    const proxyUrl = `/b2proxy/${encodeURIComponent(b2FolderName)}/${encodeURIComponent(fileInfo.relativePath)}`;
+                    const metadataUrl = `/b2metadata/${encodeURIComponent(b2FolderName)}/${encodeURIComponent(fileInfo.relativePath)}`;
                     link.dataset.proxyUrl = proxyUrl;
                     link.dataset.metadataUrl = metadataUrl;
                 } else {
@@ -1346,9 +1324,9 @@ class AudioHandler {
                 const directLink = document.createElement('a');
                 directLink.className = 'direct-link';
 
-                if (isB2Endpoint && b2FolderName) {
+                if (b2FolderName) {
                     // B2 proxy URL for direct link
-                    directLink.href = `/b2proxy/${b2FolderName}/${encodeURIComponent(fileInfo.relativePath)}`;
+                    directLink.href = `/b2proxy/${encodeURIComponent(b2FolderName)}/${encodeURIComponent(fileInfo.relativePath)}`;
                 } else {
                     // Local file URL
                     directLink.href = `/music/${encodedPath}`;
@@ -2358,18 +2336,12 @@ class AudioHandler {
         }
     }
 
-    // Setup video playlist functionality
-    setupVideoPlaylist() {
+    // Highlight whichever video is playing
+    setupVideoHighlighting() {
         // Find all video elements on the page
         const videos = document.querySelectorAll('.video-item video');
 
         videos.forEach((video, index) => {
-            // Add ended event listener to auto-play next video
-            video.addEventListener('ended', () => {
-                console.log(`Video ${index} ended, playing next...`);
-                this.playNextVideo(videos, index);
-            });
-
             // Add playing event listener to highlight current video
             video.addEventListener('play', () => {
                 this.highlightCurrentVideo(videos, index);
@@ -2383,29 +2355,6 @@ class AudioHandler {
                 }
             });
         });
-
-        console.log(`Video playlist initialized with ${videos.length} videos`);
-    }
-
-    // Play the next video in sequence
-    playNextVideo(videos, currentIndex) {
-        const nextIndex = currentIndex + 1;
-
-        if (nextIndex < videos.length) {
-            const nextVideo = videos[nextIndex];
-
-            // Scroll the next video into view
-            nextVideo.scrollIntoView({ behavior: 'smooth', block: 'center' });
-
-            // Wait a bit for scroll to complete, then play
-            setTimeout(() => {
-                nextVideo.play().catch(err => {
-                    console.log('Auto-play prevented:', err);
-                });
-            }, 500);
-        } else {
-            console.log('End of video playlist reached');
-        }
     }
 
     // Highlight the currently playing video
@@ -2431,18 +2380,6 @@ class AudioHandler {
         const videos = document.querySelectorAll('.video-item video');
 
         videos.forEach((video, index) => {
-            // Some browsers never fire 'error' for containers/codecs they can't
-            // decode (e.g. MKV, AVI) - the request succeeds, but the video just
-            // sits at readyState 0 / duration 0:00 forever. Detect that stall and
-            // fall back to the same "unsupported" UI that 'error' triggers.
-            const stallTimer = setTimeout(() => {
-                if (video.readyState === 0) {
-                    handleMediaError(video);
-                }
-            }, 8000);
-            video.addEventListener('loadedmetadata', () => clearTimeout(stallTimer), { once: true });
-            video.addEventListener('error', () => clearTimeout(stallTimer), { once: true });
-
             // Create a canvas to capture the frame
             const canvas = document.createElement('canvas');
             const ctx = canvas.getContext('2d');
@@ -2500,6 +2437,77 @@ class AudioHandler {
         });
 
         console.log(`Thumbnail generation initiated for ${videos.length} videos`);
+
+        // Listeners are attached, so loading can start
+        this.setupLazyVideos();
+    }
+
+    // Load videos only once they scroll into view, a couple at a time. Safari fires large
+    // Range requests for every <video preload="metadata"> on the page at once, which stalls
+    // the page and can make B2 return 503s. Must run again whenever the page content is replaced.
+    setupLazyVideos() {
+        if (this.lazyVideoObserver) {
+            this.lazyVideoObserver.disconnect();
+        }
+
+        const MAX_CONCURRENT_LOADS = 2;
+        const pending = [];
+        let activeLoads = 0;
+
+        const runNext = () => {
+            while (activeLoads < MAX_CONCURRENT_LOADS && pending.length > 0) {
+                activeLoads++;
+                this.loadLazyVideo(pending.shift(), () => {
+                    activeLoads--;
+                    runNext();
+                });
+            }
+        };
+
+        this.lazyVideoObserver = new IntersectionObserver((entries, observer) => {
+            entries.filter(entry => entry.isIntersecting).forEach(entry => {
+                observer.unobserve(entry.target);
+                pending.push(entry.target);
+            });
+            runNext();
+        });
+        document.querySelectorAll('video[data-lazy-src]').forEach(video => this.lazyVideoObserver.observe(video));
+    }
+
+    // Start loading one video. Calls onSettled once, when it has loaded, failed or stalled.
+    loadLazyVideo(video, onSettled) {
+        const STALL_MS = 8000;
+        const MAX_WAIT_MS = 30000;
+        const startedAt = Date.now();
+        let lastProgressAt = startedAt;
+
+        const settle = () => {
+            if (!stallCheck) return;
+            clearInterval(stallCheck);
+            stallCheck = null;
+            onSettled();
+        };
+
+        // Some browsers never fire 'error' for containers they can't decode (e.g. MKV, AVI):
+        // the video just sits at readyState 0. Only call that unsupported if the browser
+        // doesn't claim the container. Otherwise it's a slow load, so leave the player alone.
+        let stallCheck = setInterval(() => {
+            const now = Date.now();
+            if (now - lastProgressAt < STALL_MS && now - startedAt < MAX_WAIT_MS) return;
+            if (video.readyState === 0 && !video.canPlayType(video.dataset.mimeType)) {
+                handleMediaError(video);
+            }
+            settle();
+        }, 1000);
+
+        video.addEventListener('progress', () => { lastProgressAt = Date.now(); });
+        video.addEventListener('loadedmetadata', settle, { once: true });
+        video.addEventListener('error', settle, { once: true });
+
+        // Set src directly rather than using <source type>: Chromium rejects video/quicktime
+        // by type alone, even though it can play most .mov files
+        video.preload = 'metadata';
+        video.src = video.dataset.lazySrc;
     }
 
 }
